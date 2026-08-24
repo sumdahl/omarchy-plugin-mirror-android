@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Mirror an Android device with scrcpy, using one of three flag profiles.
+#
+# Usage:
+#   mirror-phone status                              print "usb=<serial|none> wifi=<serial|none> state=<ok|unauthorized|offline|none>"
+#   mirror-phone pair <ip:port> <code>                adb pair for Wireless Debugging
+#   mirror-phone connect <ip:port>                    adb connect to an already-paired device
+#   mirror-phone usb-phone|usb-tablet|wifi [flags]    launch scrcpy on the given profile
+#     flags: --quality=battery|balanced|high  --audio=on|off  --screenoff=on|off
+set -euo pipefail
+
+ACTION="${1:-}"
+shift || true
+
+devices_raw() { adb devices -l 2>/dev/null | tail -n +2; }
+
+# Wireless devices report as "<ip>:<port>" serials; USB devices don't contain ":".
+usb_serial()  { devices_raw | awk '$2=="device" && $1 !~ /:/ {print $1; exit}'; }
+wifi_serial() { devices_raw | awk '$2=="device" && $1 ~ /:/ {print $1; exit}'; }
+any_unauthorized() { devices_raw | awk '$2=="unauthorized" {print $1; exit}'; }
+any_offline()      { devices_raw | awk '$2=="offline" {print $1; exit}'; }
+
+status() {
+  local u w state
+  u=$(usb_serial || true)
+  w=$(wifi_serial || true)
+  if [[ -n "$u" || -n "$w" ]]; then
+    state="ok"
+  elif [[ -n "$(any_unauthorized || true)" ]]; then
+    state="unauthorized"
+  elif [[ -n "$(any_offline || true)" ]]; then
+    state="offline"
+  else
+    state="none"
+  fi
+  echo "usb=${u:-none} wifi=${w:-none} state=$state"
+}
+
+launch() {
+  local serial="$1"; shift
+  setsid scrcpy -s "$serial" "$@" >/tmp/mirror-phone.log 2>&1 < /dev/null &
+  disown
+}
+
+# Quality preset -> "max-size bitrate max-fps" for the given profile.
+quality_params() {
+  local profile="$1" quality="$2"
+  case "$profile:$quality" in
+    usb-phone:battery)  echo "1280 6M 30" ;;
+    usb-phone:high)     echo "1920 20M 60" ;;
+    usb-phone:*)        echo "1920 12M 60" ;;   # balanced / default
+    usb-tablet:battery) echo "1920 10M 30" ;;
+    usb-tablet:high)    echo "2560 30M 60" ;;
+    usb-tablet:*)       echo "2560 20M 60" ;;
+    wifi:battery)       echo "1280 4M 24" ;;
+    wifi:high)          echo "1920 12M 60" ;;
+    wifi:*)             echo "1600 8M 30" ;;
+  esac
+}
+
+case "$ACTION" in
+  status)
+    status
+    ;;
+  pair)
+    addr="${1:-}"; code="${2:-}"
+    [[ -n "$addr" && -n "$code" ]] || { echo "Usage: mirror-phone pair <ip:port> <code>" >&2; exit 1; }
+    adb pair "$addr" "$code"
+    ;;
+  connect)
+    addr="${1:-}"
+    [[ -n "$addr" ]] || { echo "Usage: mirror-phone connect <ip:port>" >&2; exit 1; }
+    adb connect "$addr"
+    ;;
+  usb-phone|usb-tablet|wifi)
+    profile="$ACTION"
+    quality="balanced"; audio="off"; screenoff="off"
+    for arg in "$@"; do
+      case "$arg" in
+        --quality=*)   quality="${arg#--quality=}" ;;
+        --audio=*)     audio="${arg#--audio=}" ;;
+        --screenoff=*) screenoff="${arg#--screenoff=}" ;;
+      esac
+    done
+
+    if [[ "$profile" == "wifi" ]]; then
+      serial=$(wifi_serial)
+      [[ -n "$serial" ]] || { echo "No wireless-connected device found" >&2; exit 1; }
+    else
+      serial=$(usb_serial)
+      [[ -n "$serial" ]] || { echo "No USB-connected device found" >&2; exit 1; }
+    fi
+
+    read -r max_size bitrate max_fps <<< "$(quality_params "$profile" "$quality")"
+
+    flags=(-m "$max_size" --max-fps "$max_fps" -b "$bitrate" --video-codec h264 --keyboard=uhid --mouse=uhid -w)
+    if [[ "$audio" == "on" ]]; then
+      flags+=(--audio-codec opus)
+    else
+      flags+=(--no-audio)
+    fi
+    if [[ "$screenoff" == "on" ]]; then
+      flags+=(--turn-screen-off)
+    fi
+
+    launch "$serial" "${flags[@]}"
+    ;;
+  *)
+    echo "Usage: mirror-phone status|pair|connect|usb-phone|usb-tablet|wifi" >&2
+    exit 1
+    ;;
+esac

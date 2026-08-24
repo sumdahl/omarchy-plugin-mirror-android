@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "sumiran.mirror-android",
+  "name": "Mirror Android",
+  "version": "1.0.0",
+  "author": "Sumiran Dahal",
+  "license": "MIT",
+  "description": "Mirror an Android phone or tablet with scrcpy, over USB or WiFi",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Mirror Android",
+    "description": "Launch scrcpy against a USB or wireless Android device",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
